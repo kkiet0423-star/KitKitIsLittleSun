@@ -1,0 +1,6 @@
+{
+  "name": "Bảng Viết Điện Tử Pro",
+  "description": "Bảng viết tương tác thông minh hỗ trợ viết tay mượt mà, vẽ hình học 2D/3D, thước/compa/đo góc, quản lý nhiều trang, nhập PDF, nhận diện chữ viết tay và xuất PDF/PNG chất lượng cao.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
