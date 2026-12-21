@@ -132,10 +132,49 @@ function getPointWidth(baseSize: number, point: Point, pressureSensitive: boolea
   return baseSize * (0.4 + p * 1.15);
 }
 
+function isStrokeCorner(points: Point[], index: number): boolean {
+  if (index === 0 || index === points.length - 1) return false;
+  const prev = points[index - 1];
+  const current = points[index];
+  const next = points[index + 1];
+  const incomingX = current.x - prev.x;
+  const incomingY = current.y - prev.y;
+  const outgoingX = next.x - current.x;
+  const outgoingY = next.y - current.y;
+  const lengths = Math.hypot(incomingX, incomingY) * Math.hypot(outgoingX, outgoingY);
+  if (lengths === 0) return false;
+  return (incomingX * outgoingX + incomingY * outgoingY) / lengths < 0.5;
+}
+
+function getStrokeSegmentControls(points: Point[], index: number): [Point, Point] {
+  const start = points[index];
+  const end = points[index + 1];
+  const before = points[index - 1] ?? start;
+  const after = points[index + 2] ?? end;
+  const startCorner = isStrokeCorner(points, index);
+  const endCorner = isStrokeCorner(points, index + 1);
+  return [
+    startCorner
+      ? start
+      : {
+          x: start.x + (end.x - before.x) / 6,
+          y: start.y + (end.y - before.y) / 6,
+          pressure: start.pressure,
+        },
+    endCorner
+      ? end
+      : {
+          x: end.x - (after.x - start.x) / 6,
+          y: end.y - (after.y - start.y) / 6,
+          pressure: end.pressure,
+        },
+  ];
+}
+
 /**
  * High-performance smooth stroke renderer.
- * Uses quadratic Bézier midpoint interpolation for zero jagged edges.
- * When pressure sensitivity is enabled, renders smooth variable-width segments.
+ * Uses a Catmull–Rom spline converted to cubic Bézier segments, preserving each
+ * input point while keeping deliberate sharp turns crisp.
  */
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: StrokeElement): void {
   const pts = stroke.points;
@@ -169,74 +208,53 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: StrokeElement)
     return;
   }
 
-  // Two points
-  if (pts.length === 2) {
-    const w = getPointWidth(stroke.size, pts[1], stroke.pressureSensitive && !isHighlighter);
-    ctx.lineWidth = w;
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    ctx.lineTo(pts[1].x, pts[1].y);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // Fast uniform-width quadratic midpoint curve (highlighter or non-pressure pen)
-  if (!stroke.pressureSensitive || isHighlighter) {
+  const pressureSensitive = stroke.pressureSensitive && !isHighlighter;
+  if (!pressureSensitive) {
     ctx.lineWidth = stroke.size;
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const midX = (pts[i].x + pts[i + 1].x) * 0.5;
-      const midY = (pts[i].y + pts[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [control1, control2] = getStrokeSegmentControls(pts, i);
+      const end = pts[i + 1];
+      ctx.bezierCurveTo(
+        control1.x,
+        control1.y,
+        control2.x,
+        control2.y,
+        end.x,
+        end.y
+      );
     }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x, last.y);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  // Variable-width pressure-sensitive curve rendered smoothly with quadratic sub-curves
-  let prevMidX = pts[0].x;
-  let prevMidY = pts[0].y;
-  let prevWidth = getPointWidth(stroke.size, pts[0], true);
-
-  for (let i = 1; i < pts.length - 1; i++) {
-    const cur = pts[i];
-    const next = pts[i + 1];
-    const midX = (cur.x + next.x) * 0.5;
-    const midY = (cur.y + next.y) * 0.5;
-    const targetWidth = getPointWidth(stroke.size, cur, true);
-    const width = prevWidth * 0.35 + targetWidth * 0.65;
-
-    ctx.lineWidth = width;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const start = pts[i];
+    const end = pts[i + 1];
+    const [control1, control2] = getStrokeSegmentControls(pts, i);
+    ctx.lineWidth =
+      (getPointWidth(stroke.size, start, true) + getPointWidth(stroke.size, end, true)) / 2;
     ctx.beginPath();
-    ctx.moveTo(prevMidX, prevMidY);
-    ctx.quadraticCurveTo(cur.x, cur.y, midX, midY);
+    ctx.moveTo(start.x, start.y);
+    ctx.bezierCurveTo(
+      control1.x,
+      control1.y,
+      control2.x,
+      control2.y,
+      end.x,
+      end.y
+    );
     ctx.stroke();
-
-    prevMidX = midX;
-    prevMidY = midY;
-    prevWidth = width;
   }
-
-  // Final tail segment
-  const last = pts[pts.length - 1];
-  const lastW = getPointWidth(stroke.size, last, true);
-  ctx.lineWidth = prevWidth * 0.5 + lastW * 0.5;
-  ctx.beginPath();
-  ctx.moveTo(prevMidX, prevMidY);
-  ctx.lineTo(last.x, last.y);
-  ctx.stroke();
 
   ctx.restore();
 }
 
 /**
- * Append a point with distance thinning and velocity-based pressure estimation when
- * using a mouse or touch device that reports constant pressure (0.5).
+ * Append every distinct pointer coordinate, estimating pressure for mouse or touch
+ * devices that report constant pressure (0.5).
  */
 export function appendSmoothPoint(
   points: Point[],
@@ -253,7 +271,6 @@ export function appendSmoothPoint(
   }
 
   const dist = Math.hypot(x - prev.x, y - prev.y);
-  if (dist < 1.2) return points; // Skip micro-jitter
 
   let pressure = rawPressure;
   if (pointerType !== 'pen' || rawPressure === 0 || rawPressure === 0.5) {
@@ -264,6 +281,12 @@ export function appendSmoothPoint(
     pressure = prev.pressure * 0.65 + target * 0.35;
   } else {
     pressure = prev.pressure * 0.25 + rawPressure * 0.75;
+  }
+
+  if (dist === 0) {
+    prev.pressure = pressure;
+    prev.t = t;
+    return points;
   }
 
   points.push({ x, y, pressure, t });

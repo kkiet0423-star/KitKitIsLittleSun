@@ -1147,7 +1147,7 @@ export default function App() {
           ? nativeEvent.getCoalescedEvents()
           : [nativeEvent];
 
-      for (const ce of coalesced) {
+      for (const ce of coalesced.length > 0 ? [...coalesced, nativeEvent] : [nativeEvent]) {
         const pt = getCanvasPoint(ce.clientX, ce.clientY);
         let px = pt.wx;
         let py = pt.wy;
@@ -1370,6 +1370,24 @@ export default function App() {
     dragRef.current = { kind: 'none' };
 
     if (drag.kind === 'draw') {
+      const finalPoint = getCanvasPoint(e.clientX, e.clientY);
+      let finalX = finalPoint.wx;
+      let finalY = finalPoint.wy;
+      if (drag.rulerSnap) {
+        const rs = drag.rulerSnap;
+        const along = (finalX - rs.cx) * rs.ux + (finalY - rs.cy) * rs.uy;
+        finalX = rs.cx + rs.ux * along;
+        finalY = rs.cy + rs.uy * along;
+      }
+      appendSmoothPoint(
+        drag.stroke.points,
+        finalX,
+        finalY,
+        e.pressure,
+        e.pointerType,
+        e.timeStamp
+      );
+
       if (drag.stroke.points.length > 0) {
         const snapshot = cloneElements(activePageRef.current.elements);
         updateActivePageElements((els) => [...els, drag.stroke], snapshot);
